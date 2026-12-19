@@ -471,6 +471,11 @@
         <span>Print Report</span>
       </button>
 
+      <button id="btn-download-single" class="flex items-center gap-1.5 bg-white hover:bg-[#F5F5F7] active:bg-[#E5E5EA] text-[#1D1D1F] border border-black/[0.1] shadow-[0_1px_2px_rgba(0,0,0,0.04)] text-xs font-semibold px-3 py-1.5 rounded-[9px] transition disabled:opacity-60">
+        <svg class="w-3.5 h-3.5 text-[#007AFF]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+        <span id="btn-download-single-label">Download Report (PDF)</span>
+      </button>
+
       <button id="btn-download-zip" class="flex items-center gap-1.5 bg-[#007AFF] hover:bg-[#0066D6] active:bg-[#0055B8] text-white text-xs font-semibold px-3.5 py-1.5 rounded-[9px] shadow-[0_1px_3px_rgba(0,122,255,0.35)] transition disabled:opacity-60">
         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
         <span id="btn-download-zip-label">Download All Reports (ZIP)</span>
@@ -2054,10 +2059,72 @@
         showToast(`Saved progress (left off at ${formatSerialInt(part, completedInt)}). Next starts at ${formatSerialNo(part, 0)}.`);
       }
 
+      async function resolvePdfLogoAssets(company) {
+        const useEchaarLogo = !company.leftLogoDataUrl && (!company.leftLogoText || company.leftLogoText.trim().toUpperCase() === 'ECHAAR');
+        const useAccurateLogo = !company.rightLogoDataUrl && (!company.rightLogoText || company.rightLogoText.trim().toUpperCase() === 'ACCURATE');
+        const [left, right] = await Promise.all([
+          loadImageAssetForPdf(company.leftLogoDataUrl || (useEchaarLogo ? ECHAAR_DEFAULT_LOGO_SRC : '')),
+          loadImageAssetForPdf(company.rightLogoDataUrl || (useAccurateLogo ? ACCURATE_DEFAULT_LOGO_SRC : ''))
+        ]);
+        return { left, right };
+      }
+
+      function triggerBlobDownload(blob, filename) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+
+      async function downloadSingleReportPdf() {
+        if (!generatedBatch.length) return;
+        if (typeof window.jspdf === 'undefined') {
+          showToast('PDF library is still loading or offline. Please check your connection.', 'error');
+          return;
+        }
+
+        const btn = document.getElementById('btn-download-single');
+        const labelEl = document.getElementById('btn-download-single-label');
+        const prevText = labelEl.textContent;
+        btn.disabled = true;
+        labelEl.textContent = 'Building PDF...';
+
+        try {
+          const company = getActiveCompany();
+          const part = getActivePart();
+          const rep = generatedBatch[appState.previewReportIndex] || generatedBatch[0];
+          const logoAssets = await resolvePdfLogoAssets(company);
+          const pdfBlob = buildReportPdfBlob(rep, company, part, logoAssets);
+          const fileName = `${formatPdfFilenameBase(rep.srNo)}.pdf`;
+
+          triggerBlobDownload(pdfBlob, fileName);
+
+          const completedInt = parseSnStart(part.snStart) + (generatedBatch[appState.previewReportIndex] ? appState.previewReportIndex : 0);
+          part.lastCompletedSrNo = completedInt;
+          showToast(`Downloaded ${fileName}.`);
+          if (part.autoAdvanceOnPrint !== false) {
+            advanceToNextSerialBatch(completedInt);
+          } else {
+            saveState();
+            updatePreviewControls();
+          }
+        } catch (err) {
+          console.error(err);
+          showToast('Failed to generate PDF report.', 'error');
+        } finally {
+          labelEl.textContent = prevText;
+          btn.disabled = false;
+        }
+      }
+
       async function downloadAllReportsAsZip() {
         if (!generatedBatch.length) return;
         if (typeof window.jspdf === 'undefined' || typeof window.JSZip === 'undefined') {
-          showToast('PDF/ZIP libraries are still loading or offline. Use Print Report or check your connection.', 'error');
+          showToast('PDF/ZIP libraries are still loading or offline. Please check your connection.', 'error');
           return;
         }
 
@@ -2069,14 +2136,7 @@
         try {
           const company = getActiveCompany();
           const part = getActivePart();
-          const useEchaarLogo = !company.leftLogoDataUrl && (!company.leftLogoText || company.leftLogoText.trim().toUpperCase() === 'ECHAAR');
-          const useAccurateLogo = !company.rightLogoDataUrl && (!company.rightLogoText || company.rightLogoText.trim().toUpperCase() === 'ACCURATE');
-
-          const [leftAsset, rightAsset] = await Promise.all([
-            loadImageAssetForPdf(company.leftLogoDataUrl || (useEchaarLogo ? ECHAAR_DEFAULT_LOGO_SRC : '')),
-            loadImageAssetForPdf(company.rightLogoDataUrl || (useAccurateLogo ? ACCURATE_DEFAULT_LOGO_SRC : ''))
-          ]);
-          const logoAssets = { left: leftAsset, right: rightAsset };
+          const logoAssets = await resolvePdfLogoAssets(company);
 
           const zip = new window.JSZip();
           const usedNames = new Map();
@@ -2103,14 +2163,7 @@
             ? `Reports_${firstName}_to_${lastName}_FINAL_CMM_IR.zip`
             : `${formatPdfFilenameBase(generatedBatch[0].srNo)}.zip`;
 
-          const url = URL.createObjectURL(zipBlob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = zipFilename;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          triggerBlobDownload(zipBlob, zipFilename);
 
           const completedInt = parseSnStart(part.snStart) + Math.max(1, generatedBatch.length) - 1;
           part.lastCompletedSrNo = completedInt;
@@ -2125,6 +2178,7 @@
           console.error(err);
           showToast('Failed to generate PDF ZIP archive.', 'error');
         } finally {
+          labelEl.textContent = prevText;
           btn.disabled = false;
           updatePreviewControls();
         }
@@ -2795,6 +2849,11 @@
           };
           renderA4Preview();
           setTimeout(() => window.print(), 120);
+        });
+
+        // Download current active report directly as a PDF
+        document.getElementById('btn-download-single').addEventListener('click', () => {
+          downloadSingleReportPdf();
         });
 
         // Download all reports as individual PDFs inside a single ZIP archive
