@@ -665,17 +665,21 @@
                   <span id="part-sn-preview" class="text-[11px] font-mono font-semibold text-[#007AFF]">EEPL/SFST/0</span>
                 </div>
                 <div class="grid grid-cols-12 gap-2">
-                  <div class="col-span-5">
-                    <label class="block text-[10px] font-medium text-[#6E6E73] mb-1">Alphabet / Prefix</label>
+                  <div class="col-span-4">
+                    <label class="block text-[10px] font-medium text-[#6E6E73] mb-1">Prefix</label>
                     <input type="text" id="part-sn-prefix" class="apple-input meta-live-input w-full px-2.5 py-1.5 text-xs font-mono" placeholder="EEPL/SFST/" />
                   </div>
-                  <div class="col-span-4">
+                  <div class="col-span-3">
                     <label class="block text-[10px] font-medium text-[#6E6E73] mb-1">Start Sr. No.</label>
                     <input type="number" id="part-sn-start" min="0" class="apple-input meta-live-input w-full px-2.5 py-1.5 text-xs font-mono" value="0" />
                   </div>
                   <div class="col-span-3">
+                    <label class="block text-[10px] font-medium text-[#6E6E73] mb-1">End Sr. No.</label>
+                    <input type="number" id="part-sn-end" min="0" class="apple-input w-full px-2.5 py-1.5 text-xs font-mono" value="0" />
+                  </div>
+                  <div class="col-span-2">
                     <label class="block text-[10px] font-medium text-[#6E6E73] mb-1">Suffix</label>
-                    <input type="text" id="part-sn-suffix" class="apple-input meta-live-input w-full px-2.5 py-1.5 text-xs font-mono" placeholder="" />
+                    <input type="text" id="part-sn-suffix" class="apple-input meta-live-input w-full px-2 py-1.5 text-xs font-mono" placeholder="" />
                   </div>
                 </div>
                 <div class="flex items-center justify-between gap-2 pt-0.5 border-t border-black/[0.06]">
@@ -2080,6 +2084,46 @@
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
 
+      function applyBatchCountLive(newCount, shouldNotify = false) {
+        const rCount = Math.min(100, Math.max(1, parseInt(newCount, 10) || 1));
+        const part = getActivePart();
+        const startInt = parseSnStart(part.snStart);
+        appState.batchReportCount = rCount;
+        appState._defaultedToSingleV1 = true;
+        appState.previewPageFilter = 'all';
+        document.getElementById('batch-report-count').value = rCount;
+        document.getElementById('part-sn-end').value = startInt + rCount - 1;
+        document.getElementById('part-sn-preview').textContent = rCount > 1
+          ? `${formatSerialNo(part, 0)} → ${formatSerialNo(part, rCount - 1)} (${rCount} Reports)`
+          : formatSerialNo(part, 0);
+        saveState();
+        generateFullBatch();
+        if (shouldNotify) {
+          const pCount = generatedBatch[0]?.pages.length || 1;
+          showToast(`Generated ${rCount} report${rCount === 1 ? '' : 's'} × ${pCount} page${pCount === 1 ? '' : 's'} (${rCount * pCount} A4 pages).`);
+        }
+      }
+
+      function syncBatchRangeBeforeExport() {
+        const startEl = document.getElementById('part-sn-start');
+        const endEl = document.getElementById('part-sn-end');
+        const countEl = document.getElementById('batch-report-count');
+        const part = getActivePart();
+        const startInt = parseSnStart(startEl.value);
+        part.snStart = startInt;
+        const endRaw = parseInt(endEl.value, 10);
+        const countRaw = parseInt(countEl.value, 10);
+        let targetCount = Math.min(100, Math.max(1, appState.batchReportCount || 1));
+        if (Number.isFinite(endRaw) && endRaw >= startInt && (startInt + targetCount - 1) !== endRaw) {
+          targetCount = Math.min(100, Math.max(1, endRaw - startInt + 1));
+        } else if (Number.isFinite(countRaw) && countRaw >= 1 && countRaw !== targetCount) {
+          targetCount = Math.min(100, Math.max(1, countRaw));
+        }
+        if (targetCount !== generatedBatch.length || (generatedBatch[0] && generatedBatch[0].srNo !== formatSerialNo(part, 0))) {
+          applyBatchCountLive(targetCount, false);
+        }
+      }
+
       async function downloadSingleReportPdf() {
         if (!generatedBatch.length) return;
         if (typeof window.jspdf === 'undefined') {
@@ -2122,6 +2166,7 @@
       }
 
       async function downloadAllReportsAsZip() {
+        syncBatchRangeBeforeExport();
         if (!generatedBatch.length) return;
         if (typeof window.jspdf === 'undefined' || typeof window.JSZip === 'undefined') {
           showToast('PDF/ZIP libraries are still loading or offline. Please check your connection.', 'error');
@@ -2286,17 +2331,21 @@
         ).join('');
 
         const part = getActivePart();
+        const startInt = parseSnStart(part.snStart);
+        const batchCount = Math.min(100, Math.max(1, parseInt(appState.batchReportCount, 10) || 1));
         document.getElementById('part-customer').value = part.customerName || '';
         document.getElementById('part-format-no').value = comp.formatNo || '';
         document.getElementById('part-drawing').value = part.drawingNo || '';
         document.getElementById('part-name').value = part.name || '';
         document.getElementById('part-inspected-by').value = comp.preparedBy || '';
         document.getElementById('part-sn-prefix').value = part.snPrefix !== undefined ? part.snPrefix : 'EEPL/SFST/';
-        document.getElementById('part-sn-start').value = parseSnStart(part.snStart);
+        document.getElementById('part-sn-start').value = startInt;
+        document.getElementById('part-sn-end').value = startInt + batchCount - 1;
         document.getElementById('part-sn-suffix').value = part.snSuffix || '';
         document.getElementById('part-auto-advance-sr').checked = part.autoAdvanceOnPrint !== false;
-        document.getElementById('part-sn-preview').textContent =
-          `${formatSerialNo(part, 0)} → ${formatSerialNo(part, 1)}`;
+        document.getElementById('part-sn-preview').textContent = batchCount > 1
+          ? `${formatSerialNo(part, 0)} → ${formatSerialNo(part, batchCount - 1)} (${batchCount} Reports)`
+          : formatSerialNo(part, 0);
         document.getElementById('part-date').value = part.baseDate || '';
         document.getElementById('part-time').value = part.baseTime || '12:05:26';
 
@@ -2608,11 +2657,15 @@
           part.timeStepMinutes = Math.max(1, parseInt(document.getElementById('part-time-step-min').value, 10) || 15);
           document.getElementById('part-time-step-wrap').classList.toggle('hidden', part.timeMode !== 'fixed');
 
-          // Keep Company tab fields synced
+          // Keep Company & Serial Range fields synced
+          const startInt = parseSnStart(part.snStart);
+          const batchCount = Math.min(100, Math.max(1, parseInt(appState.batchReportCount, 10) || 1));
           document.getElementById('comp-format-no').value = comp.formatNo;
           document.getElementById('comp-prepared-by').value = comp.preparedBy;
-          document.getElementById('part-sn-preview').textContent =
-            `${formatSerialNo(part, 0)} → ${formatSerialNo(part, 1)}`;
+          document.getElementById('part-sn-end').value = startInt + batchCount - 1;
+          document.getElementById('part-sn-preview').textContent = batchCount > 1
+            ? `${formatSerialNo(part, 0)} → ${formatSerialNo(part, batchCount - 1)} (${batchCount} Reports)`
+            : formatSerialNo(part, 0);
 
           const schedules = refreshSchedules
             ? buildReportSchedules(
@@ -2774,16 +2827,31 @@
           showToast('Added feature group.');
         });
 
+        document.getElementById('part-sn-end').addEventListener('input', () => {
+          const startInt = parseSnStart(document.getElementById('part-sn-start').value);
+          const endVal = parseInt(document.getElementById('part-sn-end').value, 10);
+          if (!Number.isFinite(endVal) || endVal < startInt) return;
+          const count = Math.min(100, Math.max(1, endVal - startInt + 1));
+          applyBatchCountLive(count, false);
+        });
+
+        document.getElementById('part-sn-end').addEventListener('change', () => {
+          const startInt = parseSnStart(document.getElementById('part-sn-start').value);
+          const endVal = parseInt(document.getElementById('part-sn-end').value, 10);
+          const clampedEnd = Number.isFinite(endVal) ? Math.max(startInt, endVal) : startInt;
+          const count = Math.min(100, Math.max(1, clampedEnd - startInt + 1));
+          applyBatchCountLive(count, false);
+        });
+
+        document.getElementById('batch-report-count').addEventListener('change', () => {
+          const count = parseInt(document.getElementById('batch-report-count').value, 10) || 1;
+          applyBatchCountLive(count, false);
+        });
+
         // Batch Controls
         document.getElementById('btn-apply-batch').addEventListener('click', () => {
-          const rCount = Math.min(100, Math.max(1, parseInt(document.getElementById('batch-report-count').value, 10) || 1));
-          appState.batchReportCount = rCount;
-          appState._defaultedToSingleV1 = true;
-          appState.previewPageFilter = 'all';
-          saveState();
-          generateFullBatch();
-          const pCount = generatedBatch[0]?.pages.length || 1;
-          showToast(`Generated ${rCount} report${rCount === 1 ? '' : 's'} × ${pCount} page${pCount === 1 ? '' : 's'} (${rCount * pCount} A4 pages).`);
+          const count = parseInt(document.getElementById('batch-report-count').value, 10) || 1;
+          applyBatchCountLive(count, true);
         });
 
         document.getElementById('part-auto-advance-sr').addEventListener('change', (e) => {
